@@ -16,6 +16,7 @@ from tempfile import mkdtemp
 import torch
 
 from app.audio import apply_speed, concatenate_audio, convert_audio, tensor_to_wav_bytes
+from app.config import settings
 from app.models import model_manager
 from app.text import split_text
 
@@ -95,6 +96,31 @@ class JobManager:
     def get_job(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
 
+    def cleanup_expired(self, ttl_seconds: float) -> int:
+        """Remove expired jobs and their result files. Returns count of removed jobs."""
+        if ttl_seconds <= 0:
+            return 0
+
+        now = time.time()
+        expired_ids = []
+
+        for job_id, job in self._jobs.items():
+            if job.completed_at is None:
+                continue
+            if (now - job.completed_at) > ttl_seconds:
+                expired_ids.append(job_id)
+
+        for job_id in expired_ids:
+            job = self._jobs.pop(job_id)
+            if job.result_path and job.result_path.exists():
+                job.result_path.unlink()
+                logger.debug("Deleted expired result: %s", job.result_path)
+
+        if expired_ids:
+            logger.info("Cleaned up %d expired job(s)", len(expired_ids))
+
+        return len(expired_ids)
+
     def list_jobs(self, token_key: str | None = None) -> list[Job]:
         """List jobs, optionally filtered by token."""
         jobs = list(self._jobs.values())
@@ -172,6 +198,21 @@ class JobManager:
             # Clean up chunk data
             if hasattr(job, "_chunks"):
                 del job._chunks
+
+
+async def cleanup_loop(manager: "JobManager", ttl_hours: float) -> None:
+    """Periodically remove expired jobs. Runs as a background task."""
+    ttl_seconds = ttl_hours * 3600
+    # Check every 5 minutes
+    interval = min(ttl_seconds / 2, 300)
+    logger.info("Job cleanup: TTL=%.1fh, check every %.0fs", ttl_hours, interval)
+
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            manager.cleanup_expired(ttl_seconds)
+        except Exception:
+            logger.exception("Job cleanup error")
 
 
 # Singleton

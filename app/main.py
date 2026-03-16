@@ -1,11 +1,13 @@
 """TTS Server - OpenAI-compatible Text-to-Speech server powered by Silero Models."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from app.config import settings
+from app.jobs import cleanup_loop, job_manager
 from app.models import model_manager
 from app.routers import jobs, openai_tts
 
@@ -23,7 +25,19 @@ async def lifespan(app: FastAPI):
     logger.info("Preloading models: %s", model_ids)
     model_manager.preload(model_ids)
     logger.info("All models loaded, server ready")
+
+    # Start job cleanup background task
+    cleanup_task = None
+    if settings.job_ttl_hours > 0:
+        cleanup_task = asyncio.create_task(
+            cleanup_loop(job_manager, settings.job_ttl_hours)
+        )
+
     yield
+
+    # Cancel cleanup on shutdown
+    if cleanup_task is not None:
+        cleanup_task.cancel()
 
 
 app = FastAPI(

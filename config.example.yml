@@ -12,6 +12,7 @@ default_sample_rate: 48000
 torch_threads: 4
 max_concurrent: 2
 default_response_format: opus
+job_ttl_hours: 1        # auto-delete job results after N hours (0 = keep forever)
 
 auth:
   enabled: false

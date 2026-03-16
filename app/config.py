@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     # Default response format.
     default_response_format: str = "opus"
 
+    # Job result TTL in hours (0 = keep forever).
+    job_ttl_hours: float = 1.0
+
     # Auth / rate limiting.
     auth: AuthConfig = AuthConfig()
 
