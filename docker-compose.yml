@@ -5,12 +5,9 @@ services:
       - "8000:8000"
     volumes:
       - models_cache:/models
+      - ./config.yml:/etc/tts-server/config.yml:ro
     environment:
-      - TTS_PRELOAD_MODELS=v5_ru,v3_en
-      - TTS_MODELS_DIR=/models
-      - TTS_DEFAULT_SAMPLE_RATE=48000
-      - TTS_TORCH_THREADS=4
-      - TTS_DEFAULT_RESPONSE_FORMAT=opus
+      - TTS_CONFIG_PATH=/etc/tts-server/config.yml
     restart: unless-stopped
 
 volumes:

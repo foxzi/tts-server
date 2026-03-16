@@ -3,20 +3,35 @@
 Implements POST /v1/audio/speech following the OpenAI TTS API spec.
 """
 
+import asyncio
 import logging
 import time
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.audio import CONTENT_TYPES, SUPPORTED_FORMATS, convert_audio, tensor_to_wav_bytes
+from app.auth import rate_limiter, verify_auth
 from app.config import settings
 from app.models import MODEL_REGISTRY, model_manager
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["OpenAI TTS"])
+
+# Semaphore to limit concurrent TTS synthesis requests (0 = unlimited).
+_tts_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_semaphore() -> asyncio.Semaphore | None:
+    """Lazy-init semaphore (must be created inside a running event loop)."""
+    global _tts_semaphore
+    if settings.max_concurrent <= 0:
+        return None
+    if _tts_semaphore is None:
+        _tts_semaphore = asyncio.Semaphore(settings.max_concurrent)
+    return _tts_semaphore
 
 
 class SpeechRequest(BaseModel):
@@ -59,8 +74,13 @@ def _is_ssml(text: str) -> bool:
 
 
 @router.post("/audio/speech")
-async def create_speech(request: SpeechRequest) -> Response:
+async def create_speech(request: SpeechRequest, raw_request: Request) -> Response:
     """Generate speech audio from text (OpenAI-compatible)."""
+    # Auth & rate limiting
+    token = await verify_auth(raw_request)
+    if token is not None:
+        rate_limiter.check_chars_limit(token, len(request.input))
+
     # Validate model
     model_info = model_manager.get_model_info(request.model)
     if model_info is None:
@@ -93,44 +113,63 @@ async def create_speech(request: SpeechRequest) -> Response:
             detail=f"Model '{request.model}' does not support SSML.",
         )
 
-    # Synthesize
-    t0 = time.monotonic()
+    # Acquire concurrency semaphore
+    sem = _get_semaphore()
+    if sem is not None:
+        acquired = sem._value > 0  # noqa: SLF001 — check without blocking
+        if not acquired:
+            logger.warning("TTS concurrency limit reached (%d)", settings.max_concurrent)
+        await sem.acquire()
+
     try:
-        audio_tensor = model_manager.synthesize(
-            model_id=request.model,
-            text=request.input,
-            speaker=request.voice,
-            sample_rate=request.sample_rate,
-            ssml=is_ssml,
+        # Synthesize in a thread pool to avoid blocking the event loop
+        t0 = time.monotonic()
+        try:
+            audio_tensor = await asyncio.to_thread(
+                model_manager.synthesize,
+                model_id=request.model,
+                text=request.input,
+                speaker=request.voice,
+                sample_rate=request.sample_rate,
+                ssml=is_ssml,
+            )
+        except Exception as e:
+            logger.exception("TTS synthesis failed")
+            raise HTTPException(status_code=500, detail=f"Synthesis error: {e}") from e
+
+        t_synth = time.monotonic() - t0
+        logger.info(
+            "Synthesized %d chars in %.2fs (model=%s, speaker=%s, sr=%d)",
+            len(request.input),
+            t_synth,
+            request.model,
+            request.voice,
+            request.sample_rate,
         )
-    except Exception as e:
-        logger.exception("TTS synthesis failed")
-        raise HTTPException(status_code=500, detail=f"Synthesis error: {e}") from e
 
-    t_synth = time.monotonic() - t0
-    logger.info(
-        "Synthesized %d chars in %.2fs (model=%s, speaker=%s, sr=%d)",
-        len(request.input),
-        t_synth,
-        request.model,
-        request.voice,
-        request.sample_rate,
-    )
+        # Convert to WAV bytes
+        wav_bytes = tensor_to_wav_bytes(audio_tensor, request.sample_rate)
 
-    # Convert to WAV bytes
-    wav_bytes = tensor_to_wav_bytes(audio_tensor, request.sample_rate)
+        # Convert to target format (also CPU-bound, run in thread)
+        try:
+            output_bytes = await asyncio.to_thread(
+                convert_audio, wav_bytes, request.response_format
+            )
+        except Exception as e:
+            logger.exception("Audio conversion failed")
+            raise HTTPException(
+                status_code=500, detail=f"Audio conversion error: {e}"
+            ) from e
 
-    # Convert to target format
-    try:
-        output_bytes = convert_audio(wav_bytes, request.response_format)
-    except Exception as e:
-        logger.exception("Audio conversion failed")
-        raise HTTPException(
-            status_code=500, detail=f"Audio conversion error: {e}"
-        ) from e
+        # Record consumed characters for rate limiting
+        if token is not None:
+            rate_limiter.record_chars(token.key, len(request.input))
 
-    content_type = CONTENT_TYPES.get(request.response_format, "application/octet-stream")
-    return Response(content=output_bytes, media_type=content_type)
+        content_type = CONTENT_TYPES.get(request.response_format, "application/octet-stream")
+        return Response(content=output_bytes, media_type=content_type)
+    finally:
+        if sem is not None:
+            sem.release()
 
 
 class ModelInfo(BaseModel):
@@ -156,3 +195,23 @@ async def list_models() -> list[ModelInfo]:
             )
         )
     return result
+
+
+@router.get("/usage")
+async def get_usage(raw_request: Request) -> dict:
+    """Return rate limit usage for the current API token.
+
+    Requires auth to be enabled and a valid Bearer token.
+    Returns 404 if auth is disabled.
+    """
+    if not settings.auth.enabled:
+        raise HTTPException(status_code=404, detail="Auth is not enabled")
+
+    token = await verify_auth(raw_request)
+    if token is None:
+        raise HTTPException(status_code=401, detail="No token")
+    usage = rate_limiter.get_usage(token)
+    return {
+        "token_name": token.name,
+        **usage,
+    }
