@@ -11,10 +11,18 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from app.audio import CONTENT_TYPES, SUPPORTED_FORMATS, convert_audio, tensor_to_wav_bytes
+from app.audio import (
+    CONTENT_TYPES,
+    SUPPORTED_FORMATS,
+    apply_speed,
+    concatenate_audio,
+    convert_audio,
+    tensor_to_wav_bytes,
+)
 from app.auth import rate_limiter, verify_auth
 from app.config import settings
 from app.models import MODEL_REGISTRY, model_manager
+from app.text import split_text
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +51,9 @@ class SpeechRequest(BaseModel):
     )
     input: str = Field(
         ...,
-        description="Text to synthesize. Can contain SSML markup (wrap in <speak> tags).",
-        max_length=10000,
+        description="Text to synthesize. Long texts are automatically split into chunks. "
+        "Can contain SSML markup (wrap in <speak> tags).",
+        max_length=100000,
     )
     voice: str = Field(
         default="xenia",
@@ -58,7 +67,7 @@ class SpeechRequest(BaseModel):
         default=1.0,
         ge=0.25,
         le=4.0,
-        description="Speed multiplier (currently ignored, reserved for compat).",
+        description="Playback speed multiplier (0.25-4.0).",
     )
     # Extension: sample_rate is not in OpenAI spec but useful for Silero
     sample_rate: int = Field(
@@ -122,25 +131,46 @@ async def create_speech(request: SpeechRequest, raw_request: Request) -> Respons
         await sem.acquire()
 
     try:
-        # Synthesize in a thread pool to avoid blocking the event loop
         t0 = time.monotonic()
-        try:
-            audio_tensor = await asyncio.to_thread(
-                model_manager.synthesize,
-                model_id=request.model,
-                text=request.input,
-                speaker=request.voice,
-                sample_rate=request.sample_rate,
-                ssml=is_ssml,
-            )
-        except Exception as e:
-            logger.exception("TTS synthesis failed")
-            raise HTTPException(status_code=500, detail=f"Synthesis error: {e}") from e
+
+        # Split text into chunks for long text support (skip for SSML)
+        if is_ssml:
+            chunks = [{"text": request.input, "paragraph_break": False}]
+        else:
+            chunks = split_text(request.input)
+
+        # Synthesize each chunk in a thread pool
+        audio_tensors = []
+        paragraph_breaks = []
+        for chunk in chunks:
+            try:
+                tensor = await asyncio.to_thread(
+                    model_manager.synthesize,
+                    model_id=request.model,
+                    text=chunk["text"],
+                    speaker=request.voice,
+                    sample_rate=request.sample_rate,
+                    ssml=is_ssml,
+                )
+                audio_tensors.append(tensor)
+                paragraph_breaks.append(chunk["paragraph_break"])
+            except Exception as e:
+                logger.exception("TTS synthesis failed on chunk: %.50s...", chunk["text"])
+                raise HTTPException(status_code=500, detail=f"Synthesis error: {e}") from e
+
+        # Concatenate chunks with pauses
+        audio_tensor = await asyncio.to_thread(
+            concatenate_audio,
+            audio_tensors,
+            paragraph_breaks,
+            request.sample_rate,
+        )
 
         t_synth = time.monotonic() - t0
         logger.info(
-            "Synthesized %d chars in %.2fs (model=%s, speaker=%s, sr=%d)",
+            "Synthesized %d chars (%d chunks) in %.2fs (model=%s, speaker=%s, sr=%d)",
             len(request.input),
+            len(chunks),
             t_synth,
             request.model,
             request.voice,
@@ -150,7 +180,17 @@ async def create_speech(request: SpeechRequest, raw_request: Request) -> Respons
         # Convert to WAV bytes
         wav_bytes = tensor_to_wav_bytes(audio_tensor, request.sample_rate)
 
-        # Convert to target format (also CPU-bound, run in thread)
+        # Apply speed change if needed
+        if request.speed != 1.0:
+            try:
+                wav_bytes = await asyncio.to_thread(apply_speed, wav_bytes, request.speed)
+            except Exception as e:
+                logger.exception("Speed change failed")
+                raise HTTPException(
+                    status_code=500, detail=f"Speed change error: {e}"
+                ) from e
+
+        # Convert to target format
         try:
             output_bytes = await asyncio.to_thread(
                 convert_audio, wav_bytes, request.response_format
