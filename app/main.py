@@ -7,7 +7,7 @@ from fastapi import FastAPI
 
 from app.config import settings
 from app.models import model_manager
-from app.routers import openai_tts
+from app.routers import jobs, openai_tts
 
 logging.basicConfig(
     level=logging.INFO,
@@ -34,6 +34,7 @@ app = FastAPI(
 )
 
 app.include_router(openai_tts.router)
+app.include_router(jobs.router)
 
 
 @app.get("/health")
