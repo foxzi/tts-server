@@ -35,11 +35,28 @@ Synthesize speech from text (OpenAI-compatible).
 | Field / Поле | Type / Тип | Default | Description / Описание |
 |---|---|---|---|
 | `model` | string | `v5_ru` | Model ID / ID модели (`v5_ru`, `v3_en`, `v3_de`, `v3_es`, `v3_fr`, `v4_cyrillic`, `v4_ua`, `v4_uz`, `v5_cis_base`, `v5_cis_base_nostress`, `v5_cis_ext`, `v5_2_ru`) |
-| `input` | string | required | Text or SSML to synthesize / Текст или SSML для синтеза (max 10000 chars) |
+| `input` | string | required | Text or SSML to synthesize / Текст или SSML для синтеза (max 100000 chars) |
 | `voice` | string | `xenia` | Speaker name / Имя голоса |
 | `response_format` | string | `opus` | Audio format / Формат аудио: `wav`, `mp3`, `opus`, `flac` |
-| `speed` | float | `1.0` | Speed multiplier (reserved) / Множитель скорости (зарезервировано) |
+| `speed` | float | `1.0` | Playback speed 0.25-4.0 / Скорость воспроизведения 0.25-4.0 |
 | `sample_rate` | int | `48000` | Sample rate / Частота дискретизации: `8000`, `24000`, `48000` |
+
+### Long text / Длинный текст
+
+Long texts are automatically split into chunks (~700 chars) by sentence boundaries, synthesized separately, and concatenated with natural pauses.
+Длинные тексты автоматически разбиваются на части (~700 символов) по границам предложений, синтезируются отдельно и склеиваются с естественными паузами.
+
+- Sentence pause / Пауза между предложениями: 0.15s
+- Paragraph pause / Пауза между абзацами: 0.6s
+- SSML text is not split / SSML-текст не разбивается
+
+### Speed / Скорость
+
+Playback speed is controlled via the `speed` parameter (0.25-4.0).
+Скорость воспроизведения регулируется параметром `speed` (0.25-4.0).
+
+Applied after synthesis using ffmpeg atempo filter.
+Применяется после синтеза с помощью ffmpeg-фильтра atempo.
 
 ### Example / Пример
 
@@ -51,7 +68,8 @@ curl -X POST http://localhost:8000/v1/audio/speech \
     "model": "v5_ru",
     "input": "Привет, мир!",
     "voice": "xenia",
-    "response_format": "opus"
+    "response_format": "opus",
+    "speed": 1.25
   }' \
   --output speech.ogg
 ```

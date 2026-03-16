@@ -24,12 +24,15 @@ curl -X POST http://localhost:8000/v1/audio/speech \
     "input": "Привет, мир!",
     "voice": "xenia",
     "response_format": "opus",
-    "sample_rate": 48000
+    "sample_rate": 48000,
+    "speed": 1.25
   }' \
   --output speech.ogg
 ```
 
 > `Authorization` header is required only when `auth.enabled: true` in config.
+
+Long texts (articles, books) are automatically split into chunks by sentence boundaries, synthesized separately, and concatenated with natural pauses between sentences and paragraphs. Max input length is 100,000 characters.
 
 ### Check usage / rate limits
 
