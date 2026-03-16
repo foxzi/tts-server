@@ -101,6 +101,94 @@ Binary audio data with appropriate `Content-Type` header.
 
 ---
 
+## POST /v1/jobs
+
+Create a background TTS synthesis job for long texts.
+Создание фоновой задачи для синтеза длинных текстов.
+
+Request body is the same as `POST /v1/audio/speech`.
+Тело запроса аналогично `POST /v1/audio/speech`.
+
+### Response / Ответ
+
+```json
+{
+  "job_id": "b8e64efec275",
+  "status": "pending",
+  "chunks_total": 5,
+  "chunks_done": 0,
+  "input_chars": 2400,
+  "created_at": 1700000000.0,
+  "completed_at": null,
+  "error": null
+}
+```
+
+### Job statuses / Статусы задач
+
+| Status / Статус | Description / Описание |
+|---|---|
+| `pending` | Job created, waiting to start / Задача создана, ожидает начала |
+| `processing` | Synthesis in progress / Синтез выполняется |
+| `completed` | Done, result available / Готово, результат доступен |
+| `failed` | Error occurred / Произошла ошибка |
+
+---
+
+## GET /v1/jobs
+
+List all jobs for the current token.
+Список всех задач текущего токена.
+
+### Response / Ответ
+
+Array of job objects (same format as `POST /v1/jobs` response).
+Массив объектов задач (формат как у ответа `POST /v1/jobs`).
+
+---
+
+## GET /v1/jobs/{job_id}
+
+Get status and progress of a specific job.
+Получить статус и прогресс конкретной задачи.
+
+Response format is the same as `POST /v1/jobs`.
+Формат ответа аналогичен `POST /v1/jobs`.
+
+Returns `404` if job not found or belongs to another token.
+Возвращает `404` если задача не найдена или принадлежит другому токену.
+
+---
+
+## GET /v1/jobs/{job_id}/result
+
+Download the audio result of a completed job.
+Скачать аудио-результат завершённой задачи.
+
+Returns audio file with appropriate `Content-Type`. Returns `202` if job is still processing, `404` if not found, `500` if job failed.
+Возвращает аудиофайл с соответствующим `Content-Type`. Возвращает `202` если задача ещё обрабатывается, `404` если не найдена, `500` если задача завершилась с ошибкой.
+
+### Example workflow / Пример использования
+
+```bash
+# 1. Create job / Создать задачу
+JOB=$(curl -s -X POST http://localhost:8000/v1/jobs \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-your-key" \
+  -d '{"model": "v5_ru", "input": "Long text...", "voice": "xenia", "speed": 1.25}')
+JOB_ID=$(echo $JOB | python3 -c "import sys,json; print(json.load(sys.stdin)['job_id'])")
+
+# 2. Poll status / Проверить статус
+curl -s -H "Authorization: Bearer sk-your-key" \
+  http://localhost:8000/v1/jobs/$JOB_ID
+
+# 3. Download result / Скачать результат
+curl -H "Authorization: Bearer sk-your-key" \
+  http://localhost:8000/v1/jobs/$JOB_ID/result --output result.ogg
+```
+
+---
+
 ## GET /v1/usage
 
 Check current rate limit usage for your API token.

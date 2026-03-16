@@ -49,6 +49,24 @@ curl -H "Authorization: Bearer sk-your-key" \
 }
 ```
 
+### Background jobs (for long texts)
+
+```bash
+# Create a job
+curl -X POST http://localhost:8000/v1/jobs \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-your-key" \
+  -d '{"model": "v5_ru", "input": "Very long text...", "voice": "xenia"}' 
+
+# Check status
+curl -H "Authorization: Bearer sk-your-key" \
+  http://localhost:8000/v1/jobs/{job_id}
+
+# Download result when completed
+curl -H "Authorization: Bearer sk-your-key" \
+  http://localhost:8000/v1/jobs/{job_id}/result --output result.ogg
+```
+
 ### List models
 
 ```bash
