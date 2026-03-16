@@ -1,9 +1,34 @@
 # API Reference / Справочник API
 
+## Authentication / Аутентификация
+
+When `auth.enabled: true` in config, all `/v1/*` endpoints require a Bearer token.
+Если `auth.enabled: true` в конфиге, все `/v1/*` эндпоинты требуют Bearer-токен.
+
+```
+Authorization: Bearer sk-your-key
+```
+
+### Errors / Ошибки
+
+| Code / Код | Description / Описание |
+|---|---|
+| `401` | Missing, invalid or unknown API key / Отсутствующий, невалидный или неизвестный API-ключ |
+| `429` | Rate limit exceeded / Превышен лимит запросов или символов |
+
+---
+
 ## POST /v1/audio/speech
 
 Synthesize speech from text (OpenAI-compatible).
 Синтез речи из текста (совместим с OpenAI API).
+
+### Request Headers / Заголовки запроса
+
+| Header / Заголовок | Required / Обязательный | Description / Описание |
+|---|---|---|
+| `Content-Type` | Yes / Да | `application/json` |
+| `Authorization` | When auth enabled | `Bearer <api-key>` |
 
 ### Request Body / Тело запроса
 
@@ -15,6 +40,21 @@ Synthesize speech from text (OpenAI-compatible).
 | `response_format` | string | `opus` | Audio format / Формат аудио: `wav`, `mp3`, `opus`, `flac` |
 | `speed` | float | `1.0` | Speed multiplier (reserved) / Множитель скорости (зарезервировано) |
 | `sample_rate` | int | `48000` | Sample rate / Частота дискретизации: `8000`, `24000`, `48000` |
+
+### Example / Пример
+
+```bash
+curl -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-your-key" \
+  -d '{
+    "model": "v5_ru",
+    "input": "Привет, мир!",
+    "voice": "xenia",
+    "response_format": "opus"
+  }' \
+  --output speech.ogg
+```
 
 ### SSML
 
@@ -40,6 +80,41 @@ Binary audio data with appropriate `Content-Type` header.
 | `mp3` | `audio/mpeg` |
 | `opus` | `audio/ogg` |
 | `flac` | `audio/flac` |
+
+---
+
+## GET /v1/usage
+
+Check current rate limit usage for your API token.
+Проверка текущего использования лимитов для вашего API-токена.
+
+Requires `Authorization: Bearer <key>` header. Returns `404` if auth is disabled.
+Требует заголовок `Authorization: Bearer <key>`. Возвращает `404` если аутентификация отключена.
+
+### Response / Ответ
+
+```json
+{
+  "token_name": "dev",
+  "requests_per_minute": {
+    "limit": 10,
+    "used": 3,
+    "remaining": 7
+  },
+  "chars_per_hour": {
+    "limit": 50000,
+    "used": 1200,
+    "remaining": 48800
+  }
+}
+```
+
+| Field / Поле | Description / Описание |
+|---|---|
+| `token_name` | Token name from config / Имя токена из конфига |
+| `limit` | Configured limit (0 = unlimited) / Настроенный лимит (0 = безлимитно) |
+| `used` | Current usage in sliding window / Текущее использование в скользящем окне |
+| `remaining` | Remaining quota (`null` if unlimited) / Остаток квоты (`null` если безлимитно) |
 
 ---
 
@@ -74,6 +149,41 @@ Health check endpoint.
 ```json
 {"status": "ok"}
 ```
+
+---
+
+## Configuration / Конфигурация
+
+Configuration is loaded from YAML file with env variable overrides.
+Конфигурация загружается из YAML-файла с возможностью переопределения через env-переменные.
+
+**Priority / Приоритет:** env variables (`TTS_*`) > YAML config > defaults.
+
+### Config file / Файл конфигурации
+
+```yaml
+preload_models: "v5_ru,v3_en"
+models_dir: /models
+default_sample_rate: 48000
+torch_threads: 4
+max_concurrent: 2
+default_response_format: opus
+
+auth:
+  enabled: true
+  tokens:
+    - key: "sk-my-secret-key"
+      name: "dev"
+      requests_per_minute: 10    # 0 = unlimited / безлимитно
+      chars_per_hour: 50000      # 0 = unlimited / безлимитно
+```
+
+### Rate limiting / Ограничение запросов
+
+- `requests_per_minute` - sliding window per token / скользящее окно на токен
+- `chars_per_hour` - sliding window per token / скользящее окно на токен
+- Counters are stored in memory and reset on restart / Счётчики хранятся в памяти и сбрасываются при перезапуске
+- `0` means unlimited / `0` означает отсутствие ограничения
 
 ---
 
