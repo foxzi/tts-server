@@ -21,25 +21,13 @@ from app.audio import (
 )
 from app.auth import rate_limiter, verify_auth
 from app.config import settings
+from app.jobs import get_semaphore
 from app.models import MODEL_REGISTRY, model_manager
 from app.text import split_text
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["OpenAI TTS"])
-
-# Semaphore to limit concurrent TTS synthesis requests (0 = unlimited).
-_tts_semaphore: asyncio.Semaphore | None = None
-
-
-def _get_semaphore() -> asyncio.Semaphore | None:
-    """Lazy-init semaphore (must be created inside a running event loop)."""
-    global _tts_semaphore
-    if settings.max_concurrent <= 0:
-        return None
-    if _tts_semaphore is None:
-        _tts_semaphore = asyncio.Semaphore(settings.max_concurrent)
-    return _tts_semaphore
 
 
 class SpeechRequest(BaseModel):
@@ -123,7 +111,7 @@ async def create_speech(request: SpeechRequest, raw_request: Request) -> Respons
         )
 
     # Acquire concurrency semaphore
-    sem = _get_semaphore()
+    sem = get_semaphore()
     if sem is not None:
         acquired = sem._value > 0  # noqa: SLF001 — check without blocking
         if not acquired:

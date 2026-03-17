@@ -22,6 +22,19 @@ from app.text import split_text
 
 logger = logging.getLogger(__name__)
 
+# Shared semaphore for limiting concurrent TTS synthesis.
+_tts_semaphore: asyncio.Semaphore | None = None
+
+
+def get_semaphore() -> asyncio.Semaphore | None:
+    """Lazy-init semaphore (must be called inside a running event loop)."""
+    global _tts_semaphore
+    if settings.max_concurrent <= 0:
+        return None
+    if _tts_semaphore is None:
+        _tts_semaphore = asyncio.Semaphore(settings.max_concurrent)
+    return _tts_semaphore
+
 
 class JobStatus(str, Enum):
     PENDING = "pending"
@@ -133,20 +146,27 @@ class JobManager:
         job.status = JobStatus.PROCESSING
         chunks = job._chunks  # noqa: SLF001
         is_ssml = len(chunks) == 1 and chunks[0]["text"].strip().startswith("<speak>")
+        sem = get_semaphore()
 
         try:
             audio_tensors: list[torch.Tensor] = []
             paragraph_breaks: list[bool] = []
 
             for chunk in chunks:
-                tensor = await asyncio.to_thread(
-                    model_manager.synthesize,
-                    model_id=job.model,
-                    text=chunk["text"],
-                    speaker=job.voice,
-                    sample_rate=job.sample_rate,
-                    ssml=is_ssml,
-                )
+                if sem is not None:
+                    await sem.acquire()
+                try:
+                    tensor = await asyncio.to_thread(
+                        model_manager.synthesize,
+                        model_id=job.model,
+                        text=chunk["text"],
+                        speaker=job.voice,
+                        sample_rate=job.sample_rate,
+                        ssml=is_ssml,
+                    )
+                finally:
+                    if sem is not None:
+                        sem.release()
                 audio_tensors.append(tensor)
                 paragraph_breaks.append(chunk["paragraph_break"])
                 job.chunks_done += 1
